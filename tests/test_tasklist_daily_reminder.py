@@ -1,7 +1,12 @@
 import unittest
 from datetime import date
 
-from scripts.tasklist_daily_reminder import extract_due_tasks, parse_date, parse_sheet_rows
+from scripts.tasklist_daily_reminder import (
+    build_approval_messages,
+    extract_due_tasks,
+    parse_date,
+    parse_sheet_rows,
+)
 
 
 class TasklistDailyReminderTests(unittest.TestCase):
@@ -66,6 +71,19 @@ class TasklistDailyReminderTests(unittest.TestCase):
                 }
             ],
         )
+
+    def test_build_approval_messages(self):
+        tasks = [{"task": "進捗確認", "assignee": "代表", "category": "運営", "date": date(2026, 10, 24)}]
+
+        flex = build_approval_messages(tasks, date(2026, 10, 24), "https://example.com/run")
+        self.assertEqual(flex[0]["type"], "flex")
+        self.assertEqual(
+            flex[0]["contents"]["footer"]["contents"][0]["action"]["uri"], "https://example.com/run"
+        )
+
+        text = build_approval_messages(tasks, date(2026, 10, 24), None)
+        self.assertEqual(text[0]["type"], "text")
+        self.assertIn("進捗確認", text[0]["text"])
 
 
 if __name__ == "__main__":

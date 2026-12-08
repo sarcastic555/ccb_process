@@ -5,15 +5,18 @@ on:
     - cron: '0 0 * * *'
   workflow_dispatch:
 
+env:
+  TZ: Asia/Tokyo
+  LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
+
 jobs:
-  tasklist-reminder:
+  request-approval:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-
+    outputs:
+      has_tasks: ${{ steps.request.outputs.has_tasks }}
     env:
-      TZ: Asia/Tokyo
-      LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
-      LINE_GROUP_ID_TASK_POST: ${{ secrets.LINE_GROUP_ID_TASK_POST }}
+      LINE_GROUP_ID_FAILURE_POST: ${{ secrets.LINE_GROUP_ID_FAILURE_POST }}
       TASKLIST_SHEET_CSV_URL: ${{ secrets.TASKLIST_SHEET_CSV_URL }}
 
     steps:
@@ -25,13 +28,57 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Send LINE reminders for today's tasks
-        run: python3 scripts/tasklist_daily_reminder.py
+      - name: Post approval request to LINE (failure/approval group)
+        id: request
+        run: python3 scripts/tasklist_daily_reminder.py --mode request --pending-file tasklist_pending.json
+
+      - name: Upload pending tasks
+        if: ${{ steps.request.outputs.has_tasks == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tasklist-pending
+          path: tasklist_pending.json
+          retention-days: 1
+
+      - name: Notify LINE on workflow failure
+        if: ${{ failure() }}
+        run: |
+          MESSAGE="GitHub Actions workflow failed: Tasklist Daily Reminder (${GITHUB_WORKFLOW}) | run_id=${GITHUB_RUN_ID} | ref=${GITHUB_REF_NAME}"
+          curl -sS -X POST "https://api.line.me/v2/bot/message/push" \
+            -H "Authorization: Bearer ${LINE_CHANNEL_ACCESS_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data "{\"to\":\"${LINE_GROUP_ID_FAILURE_POST}\",\"messages\":[{\"type\":\"text\",\"text\":\"${MESSAGE}\"}]}"
+
+  send-reminder:
+    needs: request-approval
+    if: ${{ needs.request-approval.outputs.has_tasks == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Required reviewers を設定した Environment。承認されるまでこのジョブは待機する。
+    environment: tasklist-reminder-approval
+    env:
+      LINE_GROUP_ID_TASK_POST: ${{ secrets.LINE_GROUP_ID_TASK_POST }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download pending tasks
+        uses: actions/download-artifact@v4
+        with:
+          name: tasklist-pending
+
+      - name: Send approved reminders to LINE (task group)
+        run: python3 scripts/tasklist_daily_reminder.py --mode send --pending-file tasklist_pending.json
 
       - name: Notify LINE on workflow failure
         if: ${{ failure() }}
         env:
-          LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
           LINE_GROUP_ID_FAILURE_POST: ${{ secrets.LINE_GROUP_ID_FAILURE_POST }}
         run: |
           MESSAGE="GitHub Actions workflow failed: Tasklist Daily Reminder (${GITHUB_WORKFLOW}) | run_id=${GITHUB_RUN_ID} | ref=${GITHUB_REF_NAME}"

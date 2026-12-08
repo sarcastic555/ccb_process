@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import argparse
 import csv
 import io
 import json
@@ -184,8 +185,12 @@ def render_line_message(task_info: dict[str, object]) -> str:
 
 
 def send_line_message(message: str, *, group_id_env: str = "LINE_GROUP_ID_TASK_POST") -> bool:
+    return send_line_messages([{"type": "text", "text": message}], group_id_env=group_id_env)
+
+
+def send_line_messages(messages: list[dict[str, object]], *, group_id_env: str) -> bool:
     if os.environ.get("DRY_RUN") == "1":
-        print(f"[DRY RUN] LINE message would be sent:\n{message}")
+        print(f"[DRY RUN] LINE messages would be sent to {group_id_env}:\n{json.dumps(messages, ensure_ascii=False, indent=2)}")
         return True
 
     token = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN")
@@ -196,7 +201,7 @@ def send_line_message(message: str, *, group_id_env: str = "LINE_GROUP_ID_TASK_P
 
     payload = json.dumps({
         "to": group_id,
-        "messages": [{"type": "text", "text": message}],
+        "messages": messages,
     }).encode("utf-8")
 
     req = urllib.request.Request(
@@ -222,7 +227,62 @@ def send_line_message(message: str, *, group_id_env: str = "LINE_GROUP_ID_TASK_P
         return False
 
 
-def main() -> int:
+def build_approval_messages(
+    due_tasks: list[dict[str, object]], target_date: date, approval_url: str | None
+) -> list[dict[str, object]]:
+    previews = "\n".join(f"- {render_line_message(t).strip()}".replace("\n", " / ") for t in due_tasks)
+    text = (
+        f"【リマインド投稿の承認依頼】\n{target_date.isoformat()} のタスク {len(due_tasks)} 件を"
+        f"タスク投稿グループへ投稿してよいですか？\n\n{previews}"
+    )
+    if not approval_url:
+        return [{"type": "text", "text": text}]
+    return [
+        {
+            "type": "flex",
+            "altText": text[:400],
+            "contents": {
+                "type": "bubble",
+                "body": {
+                    "type": "box",
+                    "layout": "vertical",
+                    "contents": [{"type": "text", "text": text[:2000], "wrap": True}],
+                },
+                "footer": {
+                    "type": "box",
+                    "layout": "vertical",
+                    "contents": [
+                        {
+                            "type": "button",
+                            "style": "primary",
+                            "action": {"type": "uri", "label": "承認画面を開く", "uri": approval_url},
+                        }
+                    ],
+                },
+            },
+        }
+    ]
+
+
+def serialize_tasks(due_tasks: list[dict[str, object]], target_date: date) -> str:
+    return json.dumps(
+        {
+            "date": target_date.isoformat(),
+            "tasks": [{**t, "date": target_date.isoformat()} for t in due_tasks],
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+
+
+def write_github_output(key: str, value: str) -> None:
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"{key}={value}\n")
+
+
+def run_request(pending_path: Path) -> int:
     sheet_url = os.environ.get("TASKLIST_SHEET_CSV_URL")
     if not sheet_url:
         print("TASKLIST_SHEET_CSV_URL is not configured; skipping run.", file=sys.stderr)
@@ -236,22 +296,57 @@ def main() -> int:
         print(f"Failed to download sheet: {exc}", file=sys.stderr)
         return 1
 
-    rows = parse_sheet_rows(csv_text)
-    due_tasks = extract_due_tasks(rows, today)
-
+    due_tasks = extract_due_tasks(parse_sheet_rows(csv_text), today)
     if not due_tasks:
         print(f"No due tasks for {today.isoformat()}.")
+        write_github_output("has_tasks", "false")
         return 0
+
+    pending_path.write_text(serialize_tasks(due_tasks, today), encoding="utf-8")
+
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+    repo = os.environ.get("GITHUB_REPOSITORY")
+    run_id = os.environ.get("GITHUB_RUN_ID")
+    approval_url = f"{server}/{repo}/actions/runs/{run_id}" if repo and run_id else None
+
+    messages = build_approval_messages(due_tasks, today, approval_url)
+    if not send_line_messages(messages, group_id_env="LINE_GROUP_ID_FAILURE_POST"):
+        print("Failed to send approval request.", file=sys.stderr)
+        return 1
+
+    write_github_output("has_tasks", "true")
+    print(f"Approval request sent for {len(due_tasks)} task(s).")
+    return 0
+
+
+def run_send(pending_path: Path) -> int:
+    if not pending_path.exists():
+        print(f"Pending file not found: {pending_path}", file=sys.stderr)
+        return 1
+
+    data = json.loads(pending_path.read_text(encoding="utf-8"))
+    due_tasks = data.get("tasks", [])
 
     sent_count = 0
     for task_info in due_tasks:
-        message = render_line_message(task_info)
         print(f"Sending reminder for {task_info['task']}")
-        if send_line_message(message, group_id_env="LINE_GROUP_ID_TASK_POST"):
+        if send_line_message(render_line_message(task_info), group_id_env="LINE_GROUP_ID_TASK_POST"):
             sent_count += 1
 
-    print(f"Sent {sent_count} reminder(s) for {today.isoformat()}.")
-    return 0
+    print(f"Sent {sent_count}/{len(due_tasks)} reminder(s) for {data.get('date')}.")
+    return 0 if sent_count == len(due_tasks) else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", choices=["request", "send"], required=True)
+    parser.add_argument("--pending-file", default="tasklist_pending.json")
+    args = parser.parse_args(argv)
+
+    pending_path = Path(args.pending_file)
+    if args.mode == "request":
+        return run_request(pending_path)
+    return run_send(pending_path)
 
 
 if __name__ == "__main__":
