@@ -53,6 +53,17 @@ def build_export_url(raw_url: str) -> str:
     )
 
 
+def get_sheet_urls() -> list[str]:
+    """TASKLIST_SHEET_CSV_URL を改行区切りのURLリストとして読む(#始まりはコメント、重複は除外)。"""
+    urls: list[str] = []
+    raw_list = os.environ.get("TASKLIST_SHEET_CSV_URL", "")
+    for line in raw_list.splitlines():
+        url = line.strip()
+        if url and not url.startswith("#") and url not in urls:
+            urls.append(url)
+    return urls
+
+
 def fetch_csv_text(url: str) -> str:
     request_url = build_export_url(url)
     req = urllib.request.Request(request_url, headers={"User-Agent": "Mozilla/5.0"})
@@ -283,20 +294,21 @@ def write_github_output(key: str, value: str) -> None:
 
 
 def run_request(pending_path: Path) -> int:
-    sheet_url = os.environ.get("TASKLIST_SHEET_CSV_URL")
-    if not sheet_url:
+    sheet_urls = get_sheet_urls()
+    if not sheet_urls:
         print("TASKLIST_SHEET_CSV_URL is not configured; skipping run.", file=sys.stderr)
         return 1
 
     today = datetime.now(ZoneInfo("Asia/Tokyo")).date()
 
-    try:
-        csv_text = fetch_csv_text(sheet_url)
-    except Exception as exc:
-        print(f"Failed to download sheet: {exc}", file=sys.stderr)
-        return 1
-
-    due_tasks = extract_due_tasks(parse_sheet_rows(csv_text), today)
+    due_tasks: list[dict[str, object]] = []
+    for sheet_url in sheet_urls:
+        try:
+            csv_text = fetch_csv_text(sheet_url)
+        except Exception as exc:
+            print(f"Failed to download sheet: {exc}", file=sys.stderr)
+            return 1
+        due_tasks.extend(extract_due_tasks(parse_sheet_rows(csv_text), today))
     if not due_tasks:
         print(f"No due tasks for {today.isoformat()}.")
         write_github_output("has_tasks", "false")

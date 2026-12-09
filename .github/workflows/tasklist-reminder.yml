@@ -17,6 +17,7 @@ jobs:
       has_tasks: ${{ steps.request.outputs.has_tasks }}
     env:
       LINE_GROUP_ID_FAILURE_POST: ${{ secrets.LINE_GROUP_ID_FAILURE_POST }}
+      # 対象スプレッドシートのリスト(Secretに1行1URLで登録、#始まりはコメント)。
       TASKLIST_SHEET_CSV_URL: ${{ secrets.TASKLIST_SHEET_CSV_URL }}
 
     steps:

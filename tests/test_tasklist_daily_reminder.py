@@ -1,9 +1,12 @@
+import os
 import unittest
 from datetime import date
+from unittest import mock
 
 from scripts.tasklist_daily_reminder import (
     build_approval_messages,
     extract_due_tasks,
+    get_sheet_urls,
     parse_date,
     parse_sheet_rows,
 )
@@ -71,6 +74,15 @@ class TasklistDailyReminderTests(unittest.TestCase):
                 }
             ],
         )
+
+    def test_get_sheet_urls_parses_lines_and_dedupes(self):
+        env = {
+            "TASKLIST_SHEET_CSV_URL": "# comment\nhttps://a.example/1\n\nhttps://b.example/2\nhttps://a.example/1\n",
+        }
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(get_sheet_urls(), ["https://a.example/1", "https://b.example/2"])
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(get_sheet_urls(), [])
 
     def test_build_approval_messages(self):
         tasks = [{"task": "進捗確認", "assignee": "代表", "category": "運営", "date": date(2026, 10, 24)}]
