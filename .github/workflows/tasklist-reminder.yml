@@ -2,7 +2,9 @@ name: Tasklist Daily Reminder
 
 on:
   schedule:
-    - cron: '0 0 * * *'
+    # 00:17 JST (= 15:17 UTC 前日)。日付はJSTで判定するため、深夜に起動して遅延しても当日中に収まりやすくする。
+    # 毎時0分ちょうどは混雑して遅延しやすいため分をずらしている。
+    - cron: '17 15 * * *'
   workflow_dispatch:
 
 env:
